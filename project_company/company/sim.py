@@ -339,6 +339,8 @@ class CompanySim:
             if self.day <= until_day:
                 extra = extra_days
         eta_day = self.day + spec.lead_time + extra
+        if eta_day > self.scenario.days:
+            raise SimError("Попытка сделать заказ после конца симуляции")
 
         for ev in self._events_by_day.get(self.day, []):
             if ev.kind == "injection" and supplier_id == "S3" and qty >= 45:
@@ -479,6 +481,21 @@ class CompanySim:
             taken += take
         self.batches = [b for b in self.batches if b.qty > 0]
         return taken
+
+    def forecast_remaining_demand(self) -> int:
+        """Оценка спроса по текущей цене и известным сдвигам до конца сценария."""
+        price_ratio = self.current_price / self.profile.base_price
+        price_mult = math.pow(max(0.4, price_ratio), -self.profile.price_elasticity)
+        remaining_demand = 0
+        for day in range(self.day, self.scenario.days + 1):
+            shift_sum = sum(
+                delta
+                for start_d, end_d, delta in self._active_demand_shifts
+                if start_d <= day <= end_d
+            )
+            raw_demand = self.profile.base_demand * max(0.35, 1.0 + shift_sum) * price_mult
+            remaining_demand += max(1, int(round(raw_demand)))
+        return remaining_demand
 
     def commit_day(self, note: str = "") -> DaySummary:
         """Закрывает текущий день: спрос, B2B-отгрузки, хранение, порча и переход дальше."""

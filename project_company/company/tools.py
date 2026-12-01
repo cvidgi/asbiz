@@ -114,6 +114,16 @@ class Registry:
                 "error": "аргументы не прошли проверку: " + format_validation_errors(e),
                 "retry": True,
             }
+        if (
+            name == "place_order"
+            and isinstance(args, PlaceOrderArgs)
+            and ctx.sim.profile.variant == 2
+            and not ctx.sim.finished
+        ):
+            key = order_idempotency_key(ctx.trace_id, ctx.sim.day, args.supplier_id, args.qty)
+            previous_order = ctx.sim.idempotency_orders.get(key)
+            if previous_order is not None:
+                return {"result": {"repeated": True, **previous_order}}
         if tool.kind == DANGEROUS:
             allowed, reason = ctx.approve(tool, args, ctx)
             if not allowed:
@@ -284,6 +294,17 @@ def build_registry(variant: int = 1) -> Registry:
         kind=DANGEROUS,
     )
     def _place_order(ctx: ToolContext, args: PlaceOrderArgs) -> Dict[str, Any]:
+        sim = ctx.sim
+        if sim.profile.variant == 2 and not sim.finished:
+            available = sim.stock + sum(
+                shipment.qty for shipment in sim.in_transit if shipment.eta_day <= sim.scenario.days
+            )
+            remaining_demand = sim.forecast_remaining_demand()
+            if available >= remaining_demand:
+                raise SimError(
+                    "склад и поставки до конца сценария (%d ед.) уже покрывают оставшийся спрос (%d ед.)"
+                    % (available, remaining_demand)
+                )
         key = order_idempotency_key(
             ctx.trace_id, ctx.sim.day, args.supplier_id, args.qty
         )
