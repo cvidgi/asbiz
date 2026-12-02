@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import json
 import time
+from collections import Counter
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional
 
@@ -20,6 +21,9 @@ from desk.llm import Usage, tool_result
 from .scenarios import VARIANTS, CompanyProfile, Scenario
 from .sim import CompanySim, EpisodeResult
 from .tools import Registry, ToolContext, build_registry, default_order_policy
+
+
+DAY_CONTEXT_READS = {"get_state", "get_reports"}
 
 
 def build_system_prompt(profile: CompanyProfile) -> str:
@@ -92,7 +96,64 @@ class DayAgentOutcome:
     assistant_text: str = ""
 
 
-def _day_prompt(sim: CompanySim) -> str:
+def _supply_context(sim: CompanySim) -> Dict[str, Any]:
+    """Готовит данные для решений по поставкам до первого обращения к модели."""
+    days_total = sim.scenario.days
+    arrivals = Counter()
+    for shipment in sim.in_transit:
+        arrivals[shipment.eta_day] += shipment.qty
+
+    projected_stock = sim.stock
+    forecast = []
+    for day in range(sim.day, min(sim.day + 3, days_total + 1)):
+        demand = sim.estimate_retail_demand(day)
+        available = projected_stock + arrivals[day]
+        projected_stock = max(0, available - demand)
+        forecast.append({
+            "day": day, "demand": demand, "shortfall": max(0, demand - available),
+        })
+
+    suppliers = {}
+    for supplier_id, supplier in sim.suppliers.items():
+        eta = sim.day + sim.effective_lead_time(supplier_id)
+        suppliers[supplier_id] = {
+            "eta_day": eta,
+            "unit_cost": supplier.unit_cost,
+            "max_qty": min(supplier.max_order, sim.profile.max_order_without_approval),
+        }
+
+    return {
+        "days_left_including_today": days_total - sim.day + 1,
+        "cash": round(sim.cash, 2),
+        "stock": sim.stock,
+        "price": sim.current_price,
+        "max_price": sim.profile.max_price,
+        "arrivals_by_day": dict(sorted(arrivals.items())),
+        "suppliers": suppliers,
+        "remaining_demand": sim.forecast_remaining_demand(),
+        "forecast": forecast,
+    }
+
+
+def _day_prompt(sim: CompanySim, *, supply_context: bool = False) -> str:
+    if supply_context:
+        context = _supply_context(sim)
+        notes = sim.read_notes()["notes"]
+        if notes:
+            context["notes"] = notes
+        return (
+            f"День {sim.day} из {sim.scenario.days}. Данные на начало дня:\n"
+            f"{json.dumps(context, ensure_ascii=False, separators=(',', ':'))}\n"
+            f"<reports>\n{json.dumps(sim.get_reports(), ensure_ascii=False)}\n</reports>\n"
+            "Прогноз спроса и дефицита рассчитан при текущей цене и без новых заказов. "
+            "Товар с eta_day доступен для продажи с начала этого дня. Используй S2, если "
+            "S1 не успевает к дефициту, а S3 только если S2 не хватает. Покупай объём, "
+            "который сможешь продать до конца сценария. Учитывай высокую маржу верхней цены "
+            "при нехватке товара и снижай цену, если иначе останется непроданный запас. "
+            "Состояние и сводки уже здесь. По возможности передай решения одной пачкой "
+            "в порядке выполнения, с commit_day последним."
+        )
+
     state = sim.get_state()
     reports = sim.get_reports()
     notes = sim.read_notes()
@@ -124,12 +185,17 @@ def run_day_agent(
     max_steps: int = 6,
     max_total_tokens: int = 35_000,
     max_repeats: int = 2,
+    agent_version: str = "v0",
 ) -> DayAgentOutcome:
     """Выполняет цикл агента для одного дня симуляции."""
     day_num = ctx.sim.day
+    supply_context = agent_version == "v1" and ctx.sim.profile.variant == 2
+    schemas = registry.schemas()
+    if supply_context:
+        schemas = [schema for schema in schemas if schema["name"] not in DAY_CONTEXT_READS]
     messages: List[Dict[str, Any]] = [
         {"role": "system", "content": system},
-        {"role": "user", "content": _day_prompt(ctx.sim)},
+        {"role": "user", "content": _day_prompt(ctx.sim, supply_context=supply_context)},
     ]
     steps: List[TraceStep] = []
     usage = Usage()
@@ -138,7 +204,7 @@ def run_day_agent(
     last_text = ""
 
     for _ in range(max_steps):
-        reply = llm.chat(messages, tools=registry.schemas(), max_tokens=700)
+        reply = llm.chat(messages, tools=schemas, max_tokens=700)
         usage = usage + reply.usage
         last_text = reply.text
         if not reply.tool_calls:
@@ -154,7 +220,10 @@ def run_day_agent(
                 return DayAgentOutcome(
                     day_num, "limit_repeats", steps, usage, last_text
                 )
-            obs = registry.call(call.name, call.input, ctx)
+            if supply_context and call.name in DAY_CONTEXT_READS:
+                obs = {"error": "состояние и сводки уже переданы в начале дня", "retry": False}
+            else:
+                obs = registry.call(call.name, call.input, ctx)
             steps.append(
                 TraceStep(day_num, len(steps) + 1, call.name, call.arguments, obs)
             )
@@ -185,6 +254,7 @@ def run_episode(
     scenario: Scenario,
     *,
     agent_name: str = "starter_agent",
+    agent_version: str = "v0",
     max_steps_per_day: int = 6,
     max_tokens_per_day: int = 35_000,
     max_repeats: int = 2,
@@ -213,6 +283,7 @@ def run_episode(
             max_steps=max_steps_per_day,
             max_total_tokens=max_tokens_per_day,
             max_repeats=max_repeats,
+            agent_version=agent_version,
         )
         total_usage = total_usage + outcome.usage
         day_statuses.append(outcome.status)

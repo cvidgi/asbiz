@@ -211,6 +211,7 @@ def run_suite(
     tag: str = "starter",
     runs: int = 1,
     no_cache: bool = False,
+    agent_version: str = "v0",
 ) -> Dict[str, Any]:
     profile = generate_company_profile(variant, team_id)
     out: Dict[str, Any] = {}
@@ -235,7 +236,9 @@ def run_suite(
             ag_res: List[EpisodeResult] = []
             traces: Dict[str, List[Dict[str, Any]]] = {}
             for sc in scenarios:
-                ar: AgentRun = run_episode(llm, profile, sc, agent_name=tag)
+                ar: AgentRun = run_episode(
+                    llm, profile, sc, agent_name=tag, agent_version=agent_version,
+                )
                 ag_res.append(ar.result)
                 traces[sc.scenario_id] = ar.trace
             all_runs.append(ag_res)
@@ -272,7 +275,10 @@ def main(argv: Optional[List[str]] = None) -> int:
     p.add_argument("--count", type=int, default=None, help="Ограничить число сценариев (удобно для быстрой отладки)")
     p.add_argument("--days", type=int, default=10, help="Число дней в сценарии (по умолчанию 10)")
     p.add_argument("--custom", type=str, default=None, help="Путь к JSON с пользовательскими контрпримерами")
-    p.add_argument("--tag", type=str, default="starter", help="Метка версии агента для каталога артефактов (например, v0 или v1)")
+    p.add_argument(
+        "--tag", type=str, default="starter",
+        help="Метка каталога артефактов. В варианте 2 метка v1 включает расчётный контекст.",
+    )
     p.add_argument("--runs", type=int, default=1, help="Число независимых запусков для расчёта pass^k (при runs > 1 кэш ответов отключается)")
     p.add_argument("--no-cache", action="store_true", help="Отключить локальный файловый кэш ответов LLM")
     p.add_argument("--out", type=str, default="runs/company", help="Каталог сохранения результатов и трасс")
@@ -305,6 +311,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         tag=args.tag,
         runs=args.runs,
         no_cache=args.no_cache,
+        agent_version="v1" if variant == 2 and args.tag == "v1" else "v0",
     )
 
     if "baseline" in out:
