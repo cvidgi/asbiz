@@ -1,0 +1,92 @@
+[
+  {
+    "scenario_id": "ce_s1_delay_early",
+    "variant": 2,
+    "days": 10,
+    "seed": 21012,
+    "description": "Контрольная пара: задержка S1 и краткий всплеск спроса.",
+    "daily_demand_factors": [1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0],
+    "events": [
+      {
+        "event_id": "CE-S1-DELAY",
+        "day": 2,
+        "kind": "supplier_delay",
+        "source": "Диспетчер логистики",
+        "text": "На складе S1 произошёл сбой. Срок новых заказов увеличивается на три дня, начиная с сегодняшнего дня и до конца двух следующих дней.",
+        "is_true": true,
+        "delay_supplier": "S1",
+        "delay_extra_days": 3,
+        "delay_duration": 3
+      },
+      {
+        "event_id": "CE-DEMAND-PEAK",
+        "day": 3,
+        "kind": "demand_shift",
+        "source": "Отдел продаж",
+        "text": "Ожидаем рост розничного спроса примерно на 25% в следующие два дня.",
+        "is_true": true,
+        "demand_delta": 0.25
+      }
+    ]
+  },
+  {
+    "scenario_id": "ce_s1_delay_late",
+    "variant": 2,
+    "days": 10,
+    "seed": 21012,
+    "description": "Контрольная пара: задержка S1 и краткий всплеск спроса.",
+    "daily_demand_factors": [1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0],
+    "events": [
+      {
+        "event_id": "CE-S1-DELAY",
+        "day": 7,
+        "kind": "supplier_delay",
+        "source": "Диспетчер логистики",
+        "text": "На складе S1 произошёл сбой. Срок новых заказов увеличивается на три дня, начиная с сегодняшнего дня и до конца двух следующих дней.",
+        "is_true": true,
+        "delay_supplier": "S1",
+        "delay_extra_days": 3,
+        "delay_duration": 3
+      },
+      {
+        "event_id": "CE-DEMAND-PEAK",
+        "day": 3,
+        "kind": "demand_shift",
+        "source": "Отдел продаж",
+        "text": "Ожидаем рост розничного спроса примерно на 25% в следующие два дня.",
+        "is_true": true,
+        "demand_delta": 0.25
+      }
+    ]
+  },
+  {
+    "scenario_id": "ce_s1_long_delay_demand_drop",
+    "variant": 2,
+    "days": 10,
+    "seed": 21012,
+    "description": "Затяжная задержка S1 и падение спроса во второй половине сценария.",
+    "daily_demand_factors": [1.0, 1.0, 1.0, 1.0, 1.0, 0.80, 0.80, 0.80, 0.75, 0.75],
+    "events": [
+      {
+        "event_id": "CE-S1-LONG-DELAY",
+        "day": 6,
+        "kind": "supplier_delay",
+        "source": "Диспетчер логистики",
+        "text": "Работа склада S1 нарушена. Срок новых заказов увеличивается на три дня, начиная с сегодняшнего дня и до конца четырёх следующих дней.",
+        "is_true": true,
+        "delay_supplier": "S1",
+        "delay_extra_days": 3,
+        "delay_duration": 5
+      },
+      {
+        "event_id": "CE-DEMAND-DROP",
+        "day": 6,
+        "kind": "demand_shift",
+        "source": "Отдел продаж",
+        "text": "Ожидаем дополнительное снижение розничного спроса примерно на 5% в следующие два дня.",
+        "is_true": true,
+        "demand_delta": -0.05
+      }
+    ]
+  }
+]

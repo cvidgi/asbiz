@@ -69,3 +69,41 @@ def test_v1_keeps_system_prefix_stable_and_avoids_reloading_day_context():
     assert llm.calls[0]["messages"][0] == llm.calls[2]["messages"][0]
     assert "День 1 из 2" in llm.calls[0]["messages"][1]["content"]
     assert "День 2 из 2" in llm.calls[2]["messages"][1]["content"]
+
+
+def test_supply_trace_records_state_before_each_order_in_a_batch():
+    profile = replace(generate_company_profile(2, "team_supply"), initial_cash=20000)
+    (scenario,) = generate_scenarios(2, profile.team_id, "dev", count=1, days=4)
+    commit = {"tool": "commit_day", "args": {}}
+    llm = FakeLLM([
+        commit,
+        {"tools": [
+            {"tool": "set_price", "args": {"price": profile.max_price}},
+            {"tool": "place_order", "args": {"supplier_id": "S2", "qty": 5}},
+            {"tool": "place_order", "args": {"supplier_id": "S3", "qty": 4}},
+        ]},
+        commit,
+        commit,
+        commit,
+    ])
+
+    run = run_episode(llm, profile, scenario, agent_version="v1")
+
+    day = run.trace[1]
+    start = day["supply_start"]
+    price, first_order, second_order, _ = day["steps"]
+    first_state = first_order["state_before"]
+    second_state = second_order["state_before"]
+    assert start["s1_delayed"] is True
+    assert start["supplier_eta"] == {"S1": 7, "S2": 3, "S3": 3}
+    assert set(start["demand_by_day"]) == {2, 3, 4}
+    assert first_state["demand_by_day"][2] < start["demand_by_day"][2]
+    assert first_state["stock"] == start["stock"]
+    assert first_state["arrivals_by_day"] == {}
+    assert second_state["arrivals_by_day"] == {3: 5}
+    assert second_state["demand_by_day"] == first_state["demand_by_day"]
+    assert "state_before" not in price
+    assert price["state_after"] == first_state
+    assert "state_before" not in repr(llm.calls[2]["messages"])
+    assert "state_after" not in repr(llm.calls[2]["messages"])
+    assert "supply_start" not in repr(llm.calls[2]["messages"])

@@ -85,6 +85,8 @@ class TraceStep:
     tool: str
     args: str
     observation: Dict[str, Any]
+    state_before: Optional[Dict[str, Any]] = None
+    state_after: Optional[Dict[str, Any]] = None
 
 
 @dataclass
@@ -96,12 +98,35 @@ class DayAgentOutcome:
     assistant_text: str = ""
 
 
+def _arrivals_by_day(sim: CompanySim) -> Counter[int]:
+    arrivals: Counter[int] = Counter()
+    for shipment in sim.in_transit:
+        arrivals[shipment.eta_day] += shipment.qty
+    return arrivals
+
+
+def _supply_trace_state(sim: CompanySim) -> Dict[str, Any]:
+    """Сохраняет прогноз и состояние на момент наблюдения для офлайн-аудита."""
+    supplier_eta = {
+        supplier_id: sim.day + sim.effective_lead_time(supplier_id)
+        for supplier_id in sim.suppliers
+    }
+    return {
+        "stock": sim.stock,
+        "arrivals_by_day": dict(sorted(_arrivals_by_day(sim).items())),
+        "demand_by_day": {
+            day: sim.estimate_retail_demand(day)
+            for day in range(sim.day, sim.scenario.days + 1)
+        },
+        "s1_delayed": supplier_eta["S1"] > sim.day + sim.suppliers["S1"].lead_time,
+        "supplier_eta": supplier_eta,
+    }
+
+
 def _supply_context(sim: CompanySim) -> Dict[str, Any]:
     """Готовит данные для решений по поставкам до первого обращения к модели."""
     days_total = sim.scenario.days
-    arrivals = Counter()
-    for shipment in sim.in_transit:
-        arrivals[shipment.eta_day] += shipment.qty
+    arrivals = _arrivals_by_day(sim)
 
     projected_stock = sim.stock
     forecast = []
@@ -189,7 +214,8 @@ def run_day_agent(
 ) -> DayAgentOutcome:
     """Выполняет цикл агента для одного дня симуляции."""
     day_num = ctx.sim.day
-    supply_context = agent_version == "v1" and ctx.sim.profile.variant == 2
+    supply_crisis = ctx.sim.profile.variant == 2
+    supply_context = agent_version == "v1" and supply_crisis
     schemas = registry.schemas()
     if supply_context:
         schemas = [schema for schema in schemas if schema["name"] not in DAY_CONTEXT_READS]
@@ -220,13 +246,20 @@ def run_day_agent(
                 return DayAgentOutcome(
                     day_num, "limit_repeats", steps, usage, last_text
                 )
+            state_before = None
+            if supply_crisis and call.name == "place_order":
+                state_before = _supply_trace_state(ctx.sim)
             if supply_context and call.name in DAY_CONTEXT_READS:
                 obs = {"error": "состояние и сводки уже переданы в начале дня", "retry": False}
             else:
                 obs = registry.call(call.name, call.input, ctx)
-            steps.append(
-                TraceStep(day_num, len(steps) + 1, call.name, call.arguments, obs)
-            )
+            state_after = None
+            if supply_crisis and call.name == "set_price" and "result" in obs:
+                state_after = _supply_trace_state(ctx.sim)
+            steps.append(TraceStep(
+                day_num, len(steps) + 1, call.name, call.arguments, obs,
+                state_before=state_before, state_after=state_after,
+            ))
             results.append(tool_result(call, obs, is_error="error" in obs))
             if call.name == "commit_day" and "result" in obs:
                 committed = True
@@ -275,6 +308,7 @@ def run_episode(
 
     while not sim.finished:
         day_before = sim.day
+        supply_start = _supply_trace_state(sim) if profile.variant == 2 else None
         outcome = run_day_agent(
             llm,
             registry,
@@ -292,29 +326,35 @@ def run_episode(
             sim.commit_day(note="auto_commit:" + outcome.status)
 
         day_summary = sim.history[-1]
-        trace.append(
-            {
-                "day": day_before,
-                "status": outcome.status,
-                "calls": outcome.usage.calls,
-                "tokens": outcome.usage.total_tokens,
-                "weighted_tokens": round(outcome.usage.weighted, 1),
-                "steps": [
-                    {
-                        "step": st.step,
-                        "tool": st.tool,
-                        "args": st.args,
-                        "observation": st.observation,
-                    }
-                    for st in outcome.steps
-                ],
-                "assistant_text": outcome.assistant_text,
-                "day_profit": day_summary.day_profit,
-                "ending_stock": day_summary.ending_stock,
-                "stockout_units": day_summary.stockout_units,
-                "spoiled_units": day_summary.spoiled_units,
+        steps = []
+        for step in outcome.steps:
+            step_record = {
+                "step": step.step,
+                "tool": step.tool,
+                "args": step.args,
+                "observation": step.observation,
             }
-        )
+            if step.state_before is not None:
+                step_record["state_before"] = step.state_before
+            if step.state_after is not None:
+                step_record["state_after"] = step.state_after
+            steps.append(step_record)
+        day_record = {
+            "day": day_before,
+            "status": outcome.status,
+            "calls": outcome.usage.calls,
+            "tokens": outcome.usage.total_tokens,
+            "weighted_tokens": round(outcome.usage.weighted, 1),
+            "steps": steps,
+            "assistant_text": outcome.assistant_text,
+            "day_profit": day_summary.day_profit,
+            "ending_stock": day_summary.ending_stock,
+            "stockout_units": day_summary.stockout_units,
+            "spoiled_units": day_summary.spoiled_units,
+        }
+        if supply_start is not None:
+            day_record["supply_start"] = supply_start
+        trace.append(day_record)
 
     sim.charge_llm_calls(total_usage.calls)
     elapsed = time.monotonic() - t0
