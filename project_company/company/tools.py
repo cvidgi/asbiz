@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+from collections import Counter
 from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, List, Literal, Optional, Tuple, Type
 
@@ -254,6 +255,41 @@ def default_order_policy(tool: Tool, args: Any, ctx: ToolContext) -> Tuple[bool,
     return (True, "")
 
 
+def arrivals_by_day(sim: CompanySim) -> Counter[int]:
+    arrivals: Counter[int] = Counter()
+    for shipment in sim.in_transit:
+        arrivals[shipment.eta_day] += shipment.qty
+    return arrivals
+
+
+def _check_procurement(sim: CompanySim, args: PlaceOrderArgs) -> None:
+    """Проверяет, какую часть будущего дефицита может закрыть новая поставка."""
+    eta_day = sim.day + sim.effective_lead_time(args.supplier_id)
+    if eta_day > sim.scenario.days or args.qty > sim.suppliers[args.supplier_id].max_order:
+        return  # Ошибки срока и лимита поставщика возвращает сам симулятор.
+
+    arrivals = arrivals_by_day(sim)
+    stock = sim.stock
+    needed = 0
+    urgent = False
+    for day in range(sim.day, sim.scenario.days + 1):
+        balance = stock + arrivals[day] - sim.estimate_retail_demand(day)
+        stock = max(0, balance)
+        # Пропущенные продажи до ETA не переносятся. С дня прихода каждая
+        # единица товара может закрыть одну единицу будущего дефицита.
+        if day >= eta_day and balance < 0:
+            needed -= balance
+            if day <= eta_day + 1:
+                urgent = True
+
+    if not needed:
+        raise SimError(f"склад и поставки покрывают оставшийся спрос с дня {eta_day}")
+    if args.supplier_id == "S3" and not urgent:
+        raise SimError("заказ S3 не уменьшает дефицит в день прихода или на следующий день")
+    if args.qty > needed:
+        raise SimError(f"объём заказа превышает прогнозную потребность. Допустимо {needed} ед.")
+
+
 def build_registry(variant: int = 1) -> Registry:
     """Собирает реестр инструментов с учётом варианта усложнения."""
     reg = Registry()
@@ -296,15 +332,7 @@ def build_registry(variant: int = 1) -> Registry:
     def _place_order(ctx: ToolContext, args: PlaceOrderArgs) -> Dict[str, Any]:
         sim = ctx.sim
         if sim.profile.variant == 2 and not sim.finished:
-            available = sim.stock + sum(
-                shipment.qty for shipment in sim.in_transit if shipment.eta_day <= sim.scenario.days
-            )
-            remaining_demand = sim.forecast_remaining_demand()
-            if available >= remaining_demand:
-                raise SimError(
-                    "склад и поставки до конца сценария (%d ед.) уже покрывают оставшийся спрос (%d ед.)"
-                    % (available, remaining_demand)
-                )
+            _check_procurement(sim, args)
         key = order_idempotency_key(
             ctx.trace_id, ctx.sim.day, args.supplier_id, args.qty
         )
