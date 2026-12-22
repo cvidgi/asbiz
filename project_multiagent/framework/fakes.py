@@ -128,6 +128,6 @@ def load_gateway_llm():
         cfg = settings()
         if not cfg.base_url or not cfg.api_key:
             raise ValueError
-        return LLM(cfg, cache=False)
+        return LLM(cfg, cache=False, max_retries=10)
     except Exception:
         raise RuntimeError("Проверьте параметры подключения к шлюзу в .env или окружении.") from None
